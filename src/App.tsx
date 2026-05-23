@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Book, PenTool, Moon, Sun, Coffee, BookOpen, Plus, Trash2, X, Quote, Edit3, Heart, ArrowRight, LogOut } from 'lucide-react';
+import { Book, PenTool, Moon, Sun, Coffee, BookOpen, Plus, Trash2, X, Quote, Edit3, Heart, ArrowRight, LogOut, Share2, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db } from './lib/firebase';
 import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, User } from 'firebase/auth';
@@ -10,6 +10,7 @@ type Theme = 'light' | 'dark' | 'sepia';
 interface IReflection {
   id: string;
   content: string;
+  pageNumber?: number;
   timestamp: number;
 }
 
@@ -23,6 +24,8 @@ interface IBook {
   coverUrl?: string;
   status?: 'unread' | 'reading' | 'finished';
   rating?: number;
+  totalPages?: number;
+  currentPage?: number;
   reflections?: IReflection[];
 }
 
@@ -79,6 +82,10 @@ const translations = {
     "confirm.yes_delete": "Ya, hapus",
     "confirm.yes_update": "Ya, simpan",
     "confirm.cancel": "Batal",
+    "analytics.collection": "Koleksi",
+    "analytics.reading": "Perjalanan",
+    "analytics.finished": "Tuntas",
+    "toast.shared": "Gema pikiran telah disalin.",
     "affirmations": [
       "Buku adalah saku yang penuh dengan mimpi.",
       "Membaca memberi kita tempat untuk pergi ketika kita harus tetap di tempat kita berada.",
@@ -141,6 +148,10 @@ const translations = {
     "confirm.yes_delete": "Yes, delete",
     "confirm.yes_update": "Yes, save",
     "confirm.cancel": "Cancel",
+    "analytics.collection": "Collection",
+    "analytics.reading": "Journey",
+    "analytics.finished": "Accomplished",
+    "toast.shared": "Echo of thought copied.",
     "affirmations": [
       "A book is a pocket full of dreams.",
       "Reading gives us someplace to go when we have to stay where we are.",
@@ -166,10 +177,17 @@ export default function App() {
   const [showAddBook, setShowAddBook] = useState(false);
   const [editingBook, setEditingBook] = useState<IBook | null>(null);
   const [journalBook, setJournalBook] = useState<IBook | null>(null);
-  const [newBook, setNewBook] = useState<{title: string; author: string; genre: string; coverUrl: string; status: 'unread'|'reading'|'finished'; rating: number}>({ 
-    title: '', author: '', genre: '', coverUrl: '', status: 'unread', rating: 0 
+  const [newBook, setNewBook] = useState<{title: string; author: string; genre: string; coverUrl: string; status: 'unread'|'reading'|'finished'; rating: number; totalPages?: number; currentPage?: number}>({ 
+    title: '', author: '', genre: '', coverUrl: '', status: 'unread', rating: 0, totalPages: undefined, currentPage: undefined
   });
-  const [newReflection, setNewReflection] = useState('');
+  const [newReflectionContent, setNewReflectionContent] = useState('');
+  const [newReflectionPage, setNewReflectionPage] = useState<number | undefined>(undefined);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3000);
+  };
   
   const [confirmModal, setConfirmModal] = useState<{
     isOpen: boolean;
@@ -200,6 +218,18 @@ export default function App() {
   const handleLogout = () => {
     signOut(auth);
   };
+
+  const stats = useMemo(() => {
+    return {
+      total: books.length,
+      reading: books.filter(b => b.status === 'reading').length,
+      finished: books.filter(b => b.status === 'finished').length,
+    };
+  }, [books]);
+
+  const filteredBooksList = useMemo(() => {
+    return books.filter(b => filterStatus === 'all' || b.status === filterStatus);
+  }, [books, filterStatus]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -288,7 +318,10 @@ export default function App() {
         if (newBook.genre) bookDataToSave.genre = newBook.genre;
         if (newBook.coverUrl) bookDataToSave.coverUrl = newBook.coverUrl;
         if (newBook.rating && newBook.rating > 0) bookDataToSave.rating = newBook.rating;
-
+        
+        if (newBook.totalPages !== undefined) bookDataToSave.totalPages = newBook.totalPages;
+        if (newBook.currentPage !== undefined) bookDataToSave.currentPage = newBook.currentPage;
+        
         if (editingBook) {
           await updateDoc(doc(db, 'books', editingBook.id), bookDataToSave);
         } else {
@@ -299,7 +332,7 @@ export default function App() {
           });
         }
         
-        setNewBook({ title: '', author: '', genre: '', coverUrl: '', status: 'unread', rating: 0 });
+        setNewBook({ title: '', author: '', genre: '', coverUrl: '', status: 'unread', rating: 0, totalPages: undefined, currentPage: undefined });
         setShowAddBook(false);
         setEditingBook(null);
       } catch (err: any) {
@@ -335,12 +368,16 @@ export default function App() {
   };
 
   const handleAddReflection = async () => {
-    if (!newReflection.trim() || !journalBook || !user) return;
+    if (!newReflectionContent.trim() || !journalBook || !user) return;
     try {
-      const payload = {
-        content: newReflection,
+      const payload: Omit<IReflection, 'id'> = {
+        content: newReflectionContent,
         timestamp: Date.now()
       };
+      if (newReflectionPage !== undefined) {
+        payload.pageNumber = newReflectionPage;
+      }
+      
       const docRef = await addDoc(collection(db, `books/${journalBook.id}/reflections`), payload);
       
       const newRef = { id: docRef.id, ...payload };
@@ -350,14 +387,15 @@ export default function App() {
         return { ...prev, reflections: [...(prev.reflections || []), newRef] };
       });
       
-      setNewReflection('');
+      setNewReflectionContent('');
+      setNewReflectionPage(undefined);
     } catch (err: any) {
       console.error('Failed to add reflection', err);
-      // Detailed error for rules
       const errInfo = {
         message: err.message,
         payload: {
-          content: newReflection,
+          content: newReflectionContent,
+          pageNumber: newReflectionPage,
           timestamp: Date.now()
         },
       };
@@ -395,6 +433,20 @@ export default function App() {
         }
       }
     });
+  };
+
+  const handleShareReflection = (ref: IReflection) => {
+    if (!journalBook) return;
+    const textToShare = `"${ref.content}"\n\n— thoughts on ${journalBook.title} by ${journalBook.author}${ref.pageNumber ? ` (${lang === 'id' ? 'hal.' : 'pg.'} ${ref.pageNumber})` : ''}`;
+    if (navigator.share) {
+      navigator.share({
+        title: journalBook.title,
+        text: textToShare,
+      }).catch(err => console.log('Error sharing', err));
+    } else {
+      navigator.clipboard.writeText(textToShare);
+      showToast(t["toast.shared"]);
+    }
   };
 
   const handleDeleteBook = async (id: string) => {
@@ -602,6 +654,27 @@ export default function App() {
       <main className="flex-1 px-6 md:px-16 pb-24">
         
         {books.length > 0 && (
+          <motion.div 
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="max-w-7xl mx-auto mb-16 grid grid-cols-3 gap-4 md:flex items-center justify-start border-b border-current/10 pb-8"
+          >
+            <div className="text-center md:text-left md:pr-12 md:border-r border-current/10">
+              <p className="font-serif text-3xl italic">{stats.total}</p>
+              <p className="text-[10px] uppercase font-bold tracking-[0.2em] opacity-40 mt-1">{t["analytics.collection"]}</p>
+            </div>
+            <div className="text-center md:text-left md:px-12 md:border-r border-current/10">
+              <p className="font-serif text-3xl italic">{stats.reading}</p>
+              <p className="text-[10px] uppercase font-bold tracking-[0.2em] opacity-40 mt-1">{t["analytics.reading"]}</p>
+            </div>
+            <div className="text-center md:text-left md:px-12">
+              <p className="font-serif text-3xl italic">{stats.finished}</p>
+              <p className="text-[10px] uppercase font-bold tracking-[0.2em] opacity-40 mt-1">{t["analytics.finished"]}</p>
+            </div>
+          </motion.div>
+        )}
+
+        {books.length > 0 && (
           <div className="max-w-7xl mx-auto mb-10 flex gap-4 overflow-x-auto pb-4 scrollbar-hide">
             {['all', 'unread', 'reading', 'finished'].map(status => (
               <button 
@@ -620,14 +693,15 @@ export default function App() {
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-12 max-w-7xl mx-auto">
-          {books.filter(b => filterStatus === 'all' || b.status === filterStatus).map((book, idx) => (
+          {filteredBooksList.map((book, idx) => (
             <motion.div
               layout
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: idx * 0.05 }}
               key={book.id}
-              className="group aspect-[3/4.5] relative rounded-[2rem] p-8 flex flex-col border border-current/10 hover:border-current/30 transition-all hover:shadow-2xl hover:-translate-y-2 overflow-hidden bg-cover bg-center"
+              className="group cursor-pointer aspect-[3/4.5] relative rounded-[2rem] p-8 flex flex-col border border-current/10 hover:border-current/30 transition-all hover:shadow-2xl hover:-translate-y-2 overflow-hidden bg-cover bg-center"
+              onClick={() => setJournalBook(book)}
               style={{
                 backgroundImage: book.coverUrl ? `linear-gradient(to bottom, rgba(0,0,0,0.6), rgba(0,0,0,0.8)), url(${book.coverUrl})` : 'none',
                 color: book.coverUrl ? '#E5E5E5' : 'inherit',
@@ -653,19 +727,35 @@ export default function App() {
                 
                 <h3 className={`font-serif text-3xl leading-snug group-hover:italic transition-all duration-500 mb-2 mt-4`}>{book.title}</h3>
                 <p className={`opacity-70 text-sm font-medium italic`}>{book.author}</p>
+                
+                {book.status === 'reading' && book.totalPages && book.currentPage !== undefined && (
+                  <div className="mt-6 flex flex-col gap-2">
+                    <div className="flex justify-between items-center text-[10px] uppercase font-bold tracking-widest opacity-50">
+                      <span>Progress</span>
+                      <span>{Math.round((book.currentPage / book.totalPages) * 100)}%</span>
+                    </div>
+                    <div className="h-1 w-full bg-current/10 rounded-full overflow-hidden">
+                      <div 
+                        className="h-full bg-current transition-all duration-1000" 
+                        style={{ width: `${Math.min(100, (book.currentPage / book.totalPages) * 100)}%` }}
+                        />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between mt-auto pt-6 border-t relative z-10" style={{ borderColor: book.coverUrl ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)' }}>
                 <div className="flex gap-2">
                   <button 
-                    onClick={() => setJournalBook(book)}
+                    onClick={(e) => { e.stopPropagation(); setJournalBook(book); }}
                     title={t["book.tooltip.journal"]}
                     className={`p-3 rounded-full transition-colors ${book.coverUrl ? 'bg-white/10 hover:bg-white/20 text-white' : 'bg-current/5 hover:bg-current/10'}`}
                   >
                     <PenTool className="w-4 h-4" />
                   </button>
                   <button 
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setEditingBook(book);
                       setNewBook({ 
                         title: book.title, 
@@ -673,7 +763,9 @@ export default function App() {
                         genre: book.genre,
                         coverUrl: book.coverUrl || '',
                         status: book.status || 'unread',
-                        rating: book.rating || 0
+                        rating: book.rating || 0,
+                        totalPages: book.totalPages,
+                        currentPage: book.currentPage
                       });
                       setShowAddBook(true);
                     }}
@@ -684,7 +776,7 @@ export default function App() {
                   </button>
                 </div>
                 <button 
-                  onClick={() => handleDeleteBook(book.id)}
+                  onClick={(e) => { e.stopPropagation(); handleDeleteBook(book.id); }}
                   title={t["book.tooltip.delete"]}
                   className={`p-3 transition-colors opacity-50 hover:opacity-100 ${book.coverUrl ? 'hover:text-red-400 text-white' : 'hover:text-red-500'}`}
                 >
@@ -727,40 +819,91 @@ export default function App() {
               transition={{ type: "spring", damping: 30, stiffness: 150 }}
               className="w-full max-w-4xl h-full max-h-[90vh] bg-bg-sanc rounded-[2rem] md:rounded-[3rem] shadow-3xl relative z-10 overflow-hidden flex flex-col border border-border-sanc"
             >
-              <div className="p-6 md:p-14 border-b border-current/5 flex justify-between items-start md:items-center bg-current/[0.02] gap-4">
-                <div className="flex items-center gap-4 md:gap-6">
-                  <motion.div 
-                    initial={{ rotate: -10, opacity: 0 }}
-                    animate={{ rotate: 0, opacity: 1 }}
-                    className="p-3 md:p-4 bg-current/5 rounded-[1rem] md:rounded-[1.5rem] shrink-0"
-                  >
-                    <Quote className="w-5 h-5 md:w-8 md:h-8 opacity-40" />
-                  </motion.div>
-                  <div>
-                    <h3 className="font-serif text-2xl md:text-3xl font-medium tracking-tight mb-1">{journalBook.title}</h3>
-                    <p className="text-xs md:text-sm opacity-40 uppercase tracking-[0.2em] font-medium">{journalBook.author}</p>
+              <div className="p-6 md:p-14 border-b border-current/5 flex flex-col md:flex-row justify-between items-start bg-current/[0.02] gap-6 md:gap-8">
+                <div className="flex flex-col md:flex-row items-center md:items-start gap-6 md:gap-8 w-full mr-4">
+                  {journalBook.coverUrl ? (
+                    <img src={journalBook.coverUrl} className="w-32 md:w-40 rounded-xl object-cover shadow-2xl aspect-[2/3] shrink-0" alt="Cover" />
+                  ) : (
+                    <div className="w-32 md:w-40 rounded-xl bg-current/5 flex items-center justify-center aspect-[2/3] shrink-0 shadow-inner border border-current/10">
+                      <Book className="w-8 h-8 opacity-20" />
+                    </div>
+                  )}
+                  <div className="flex-1 w-full text-center md:text-left">
+                    <div className="flex flex-wrap justify-center md:justify-start gap-2 mb-4">
+                      {journalBook.genre && (
+                        <span className="text-[10px] uppercase tracking-widest font-bold px-3 py-1 bg-current/5 rounded-full">
+                          {journalBook.genre}
+                        </span>
+                      )}
+                      
+                      {journalBook.status === 'reading' && (
+                        <span className="text-[10px] uppercase tracking-widest font-bold px-3 py-1 bg-current/5 rounded-full">
+                          {t["filter.reading"]}
+                        </span>
+                      )}
+
+                      {journalBook.rating ? (
+                        <div className="flex items-center gap-0.5 ml-2">
+                          {Array.from({ length: journalBook.rating }).map((_, i) => (
+                            <Heart key={i} className={`w-3 h-3 fill-current`} />
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <h3 className="font-serif text-3xl md:text-5xl font-medium tracking-tight mb-2 leading-tight">{journalBook.title}</h3>
+                    <p className="text-sm md:text-base opacity-60 italic mb-6 font-medium">{journalBook.author}</p>
+                    
+                    {journalBook.status === 'reading' && journalBook.totalPages && journalBook.currentPage !== undefined && (
+                      <div className="mt-4 flex flex-col gap-2 max-w-sm mx-auto md:mx-0">
+                        <div className="flex justify-between items-center text-[10px] uppercase font-bold tracking-widest opacity-50">
+                          <span>Progress</span>
+                          <span>{Math.round((journalBook.currentPage / journalBook.totalPages) * 100)}%</span>
+                        </div>
+                        <div className="h-2 w-full bg-current/10 rounded-full overflow-hidden">
+                          <div 
+                            className="h-full bg-current transition-all duration-1000" 
+                            style={{ width: `${Math.min(100, (journalBook.currentPage / journalBook.totalPages) * 100)}%` }}
+                          />
+                        </div>
+                        <p className="text-[10px] opacity-40 text-right uppercase tracking-[0.2em] mt-1">{journalBook.currentPage} / {journalBook.totalPages} {lang === 'id' ? 'hal' : 'pgs'}</p>
+                      </div>
+                    )}
                   </div>
                 </div>
                 <button 
                   onClick={() => setJournalBook(null)}
-                  className="p-2 md:p-4 hover:bg-current/5 rounded-full transition-all group shrink-0"
+                  className="absolute right-6 top-6 p-3 md:p-4 hover:bg-current/10 bg-current/5 rounded-full transition-all group shrink-0"
                 >
-                  <X className="w-6 h-6 md:w-7 md:h-7 opacity-30 group-hover:opacity-100 transition-opacity" />
+                  <X className="w-5 h-5 md:w-6 md:h-6 opacity-30 group-hover:opacity-100 transition-opacity" />
                 </button>
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 md:p-20 space-y-12 md:space-y-16 scrollbar-hide">
                 <section className="space-y-6 md:space-y-8">
                   <textarea 
-                    value={newReflection}
-                    onChange={(e) => setNewReflection(e.target.value)}
+                    value={newReflectionContent}
+                    onChange={(e) => setNewReflectionContent(e.target.value)}
                     placeholder={t["journal.placeholder"]}
                     className="w-full h-32 md:h-48 bg-transparent border-none outline-none resize-none font-serif text-2xl md:text-4xl leading-relaxed placeholder:opacity-5 placeholder:italic focus:placeholder:opacity-0 transition-all"
                   />
                   <div className="flex flex-col md:flex-row justify-between items-start md:items-center pt-6 md:pt-8 border-t border-current/5 gap-6">
-                    <span className="text-[10px] uppercase tracking-[0.3em] opacity-20 font-bold">
-                      {t["journal.time"]} {new Date().toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', { day: 'numeric', month: 'short' })}
-                    </span>
+                    <div className="flex items-center gap-4 flex-wrap">
+                      <span className="text-[10px] uppercase tracking-[0.3em] opacity-20 font-bold">
+                        {t["journal.time"]} {new Date().toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', { day: 'numeric', month: 'short' })}
+                      </span>
+                      {journalBook.status === 'reading' && (
+                        <input 
+                          type="number"
+                          placeholder={lang === 'id' ? "Hal (Opt)" : "Pg (Opt)"}
+                          value={newReflectionPage || ''}
+                          onChange={e => setNewReflectionPage(e.target.value ? Number(e.target.value) : undefined)}
+                          min="1"
+                          max={journalBook.totalPages || undefined}
+                          className="bg-current/5 border border-transparent rounded-lg px-3 py-1.5 focus:outline-none focus:border-current/20 focus:bg-transparent transition-all font-sans text-xs w-24 placeholder:opacity-40"
+                        />
+                      )}
+                    </div>
                     <button 
                       onClick={handleAddReflection}
                       className="px-12 py-5 bg-accent-sanc text-bg-sanc rounded-full font-bold shadow-xl hover:-translate-y-1 active:scale-95 transition-all text-sm tracking-wide"
@@ -785,17 +928,31 @@ export default function App() {
                         <div className="absolute left-0 top-2 w-1 h-full bg-current/[0.03] group-hover:bg-current/10 rounded-full transition-colors" />
                         <div className="absolute left-[-2px] top-2 w-2 h-2 rounded-full bg-current/20" />
                         <p className="text-3xl font-serif italic leading-relaxed opacity-80">{ref.content}</p>
-                        <div className="flex items-center gap-4 mt-8">
+                        <div className="flex flex-wrap items-center gap-4 mt-8">
+                          {ref.pageNumber && (
+                            <span className="text-[10px] uppercase font-bold tracking-[0.2em] px-2 py-1 bg-current/5 rounded-md">
+                              {lang === 'id' ? 'Hal' : 'Pg'} {ref.pageNumber}
+                            </span>
+                          )}
                           <p className="text-[10px] opacity-30 uppercase tracking-[0.2em]">
                             {new Date(ref.timestamp).toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', { day: 'numeric', month: 'long', year: 'numeric' })} • {new Date(ref.timestamp).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', { hour: '2-digit', minute: '2-digit' })}
                           </p>
-                          <button 
-                            onClick={() => ref.id && handleDeleteReflection(ref.id)}
-                            className="p-1.5 hover:bg-red-500/10 hover:text-red-600 rounded-full opacity-0 group-hover:opacity-100 transition-all text-current/40"
-                            title={t["confirm.delete"]}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex gap-2">
+                            <button 
+                              onClick={() => handleShareReflection(ref)}
+                              className="p-1.5 hover:bg-current/10 rounded-full opacity-0 group-hover:opacity-100 transition-all text-current/40"
+                              title="Share"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button 
+                              onClick={() => ref.id && handleDeleteReflection(ref.id)}
+                              className="p-1.5 hover:bg-red-500/10 hover:text-red-600 rounded-full opacity-0 group-hover:opacity-100 transition-all text-current/40"
+                              title={t["confirm.delete"]}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
                       </motion.div>
                     ))}
@@ -953,6 +1110,45 @@ export default function App() {
                   </motion.div>
                 </div>
 
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                  <motion.div 
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: 0.48 }}
+                    className="space-y-3"
+                  >
+                    <label className="text-[10px] uppercase font-bold tracking-[0.2em] opacity-30 ml-2">Total Pages / Total Halaman (Opt)</label>
+                    <input 
+                      value={newBook.totalPages || ''}
+                      onChange={e => setNewBook({...newBook, totalPages: e.target.value ? Number(e.target.value) : undefined})}
+                      type="number"
+                      min="1"
+                      placeholder="e.g. 300"
+                      className="w-full bg-current/5 border border-transparent rounded-2xl px-6 py-4 focus:outline-none focus:border-current/20 focus:bg-transparent transition-all font-sans text-lg placeholder:opacity-10"
+                    />
+                  </motion.div>
+                  
+                  {newBook.status === 'reading' && (
+                    <motion.div 
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ delay: 0.49 }}
+                      className="space-y-3"
+                    >
+                      <label className="text-[10px] uppercase font-bold tracking-[0.2em] opacity-30 ml-2">Current Page / Halaman Saat Ini</label>
+                      <input 
+                        value={newBook.currentPage || ''}
+                        onChange={e => setNewBook({...newBook, currentPage: e.target.value ? Number(e.target.value) : undefined})}
+                        type="number"
+                        min="0"
+                        max={newBook.totalPages || undefined}
+                        placeholder="e.g. 45"
+                        className="w-full bg-current/5 border border-transparent rounded-2xl px-6 py-4 focus:outline-none focus:border-current/20 focus:bg-transparent transition-all font-sans text-lg placeholder:opacity-10"
+                      />
+                    </motion.div>
+                  )}
+                </div>
+
                 <motion.div 
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -1019,6 +1215,21 @@ export default function App() {
               </div>
             </motion.div>
           </div>
+        )}
+      </AnimatePresence>
+
+      {/* Toast */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div 
+            initial={{ opacity: 0, y: 50, scale: 0.9 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.9 }}
+            className={`fixed bottom-10 left-1/2 -translate-x-1/2 z-[400] flex items-center gap-3 px-6 py-3 rounded-full shadow-2xl bg-text-sanc text-bg-sanc font-medium text-sm`}
+          >
+            <Check className="w-4 h-4" />
+            <span>{toastMessage}</span>
+          </motion.div>
         )}
       </AnimatePresence>
 
