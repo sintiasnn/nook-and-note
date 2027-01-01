@@ -18,6 +18,7 @@ Build a lightweight, serene web application to track books and save reflective n
 - [Tech Stack](#tech-stack)
 - [Changelog](#changelog)
 - [Getting Started](#getting-started)
+- [Firestore contract tests](#firestore-contract-tests)
 - [License](#license)
 - [Author](#author)
 
@@ -120,6 +121,27 @@ npm run dev
 
 ### 5. Access the sanctuary
 Open your browser and navigate to `http://localhost:3000`.
+
+---
+
+## Firestore contract tests
+
+Use Node.js 22.12+ and Java 25+ on your PATH. From the repository root, run:
+
+```bash
+npm ci
+npm run test:firestore
+```
+
+The Firebase CLI downloads the emulator on first use, starts Firestore on
+`127.0.0.1:8080` for `demo-nook-note-r1`, and stops it after the tests.
+No application environment file or Firebase login is needed. The suite clears
+the demo database before each case and uses synthetic records only.
+
+These tests characterize the current `firestore.rules`. They expect legacy book
+edits and unnumbered reflections to succeed. Permission denials for a full book,
+a progress update, and a numbered reflection are expected and may appear in the
+logs. Revisit those expectations when the rules change.
 
 ---
 
