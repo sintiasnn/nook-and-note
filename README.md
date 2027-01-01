@@ -138,10 +138,38 @@ The Firebase CLI downloads the emulator on first use, starts Firestore on
 No application environment file or Firebase login is needed. The suite clears
 the demo database before each case and uses synthetic records only.
 
-These tests characterize the current `firestore.rules`. They expect legacy book
-edits and unnumbered reflections to succeed. Permission denials for a full book,
-a progress update, and a numbered reflection are expected and may appear in the
-logs. Revisit those expectations when the rules change.
+The suite uses `node:test` and `tsx` to exercise Firestore rules directly through
+the SDK. It reads the database back after writes. For the authenticated owner,
+all five valid scenarios must succeed. The R1 baseline is in commit `0253206`.
+
+| Scenario | R1 behavior | R2 acceptance expectation |
+|---|---|---|
+| S01 Read and edit a legacy book | Allowed | Save the new title without adding progress |
+| S02 Create a book with complete metadata | Denied | Persist all ten supported fields |
+| S03 Update the current page from 45 to 60 | Denied | Persist 60 and preserve unrelated metadata |
+| S04 Save a reflection without a page | Allowed | Store one reflection without `pageNumber` |
+| S05 Save a reflection with page 45 | Denied | Store one reflection with `pageNumber: 45` |
+
+Negative cases still expect permission denials for invalid fields and
+unauthorized access. The rules suite does not render React or exercise the
+application's form handlers. Verify input validation, displayed progress and
+reload behavior separately through the UI against a local emulator.
+
+### Reading progress contract
+
+- Books may omit either page field. `totalPages` is a positive integer.
+  `currentPage` is a non-negative integer that cannot exceed a known total. Clearing an
+  existing progress input removes that field. Changing status retains progress.
+- A reflection may omit `pageNumber` or store a positive integer. Its page
+  reference is independent of the book's optional total.
+- The rules validate supported fields on the resulting document. The previous
+  field counts rejected complete books and numbered reflections, and the update
+  allowlist excluded progress. Increasing counts alone would miss invalid data.
+
+Before release, check for older records with unsupported fields or invalid
+progress, which would prevent edits. Apply and verify rules before releasing
+the client. For rollback, revert the client first. Check compatibility with
+saved data before restoring older rules that reject expanded documents.
 
 ---
 

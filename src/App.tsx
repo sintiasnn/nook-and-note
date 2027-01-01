@@ -3,7 +3,7 @@ import { Book, PenTool, Moon, Sun, Coffee, BookOpen, Plus, Trash2, X, Quote, Edi
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db } from './lib/firebase';
 import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, User } from 'firebase/auth';
-import { collection, query, where, onSnapshot, addDoc, updateDoc, doc, deleteDoc, orderBy, serverTimestamp, getDocs } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, addDoc, updateDoc, doc, deleteDoc, deleteField, orderBy, type UpdateData } from 'firebase/firestore';
 
 type Theme = 'light' | 'dark' | 'sepia';
 
@@ -18,7 +18,7 @@ interface IBook {
   id: string;
   title: string;
   author: string;
-  genre: string;
+  genre?: string;
   userId: string;
   addedAt: number;
   coverUrl?: string;
@@ -27,6 +27,24 @@ interface IBook {
   totalPages?: number;
   currentPage?: number;
   reflections?: IReflection[];
+}
+
+type BookFields = Omit<IBook, 'id' | 'userId' | 'addedAt' | 'reflections'>;
+
+function bookChanges(original: IBook, fields: BookFields): UpdateData<BookFields> {
+  const changes = { ...fields };
+  // Don't overwrite unrelated metadata that may have changed since the form opened.
+  for (const key of Object.keys(changes) as (keyof BookFields)[]) {
+    if (changes[key] === original[key]) delete changes[key];
+  }
+  // A legacy book without status displays as unread until the reader changes it.
+  if (original.status === undefined && fields.status === 'unread') delete changes.status;
+
+  const update: UpdateData<BookFields> = changes;
+  for (const key of ['totalPages', 'currentPage'] as const) {
+    if (original[key] !== undefined && fields[key] === undefined) update[key] = deleteField();
+  }
+  return update;
 }
 
 const translations = {
@@ -181,7 +199,6 @@ export default function App() {
     title: '', author: '', genre: '', coverUrl: '', status: 'unread', rating: 0, totalPages: undefined, currentPage: undefined
   });
   const [newReflectionContent, setNewReflectionContent] = useState('');
-  const [newReflectionPage, setNewReflectionPage] = useState<number | undefined>(undefined);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   
   const showToast = (msg: string) => {
@@ -305,25 +322,32 @@ export default function App() {
   const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBook.title || !user) return;
+    const { totalPages, currentPage } = newBook;
+    if ((totalPages !== undefined && (!Number.isSafeInteger(totalPages) || totalPages < 1)) ||
+        (currentPage !== undefined && (!Number.isSafeInteger(currentPage) || currentPage < 0 ||
+          (totalPages !== undefined && currentPage > totalPages)))) {
+      alert(lang === 'id' ? 'Periksa kembali jumlah dan progres halaman.' : 'Check the total and current page.');
+      return;
+    }
     
     const performSave = async () => {
       try {
-        const bookDataToSave: any = {
+        const bookDataToSave: BookFields = {
           title: newBook.title,
+          author: newBook.author || 'Anonim',
           status: newBook.status,
         };
-        if (newBook.author) bookDataToSave.author = newBook.author;
-        else bookDataToSave.author = 'Anonim';
         
         if (newBook.genre) bookDataToSave.genre = newBook.genre;
         if (newBook.coverUrl) bookDataToSave.coverUrl = newBook.coverUrl;
         if (newBook.rating && newBook.rating > 0) bookDataToSave.rating = newBook.rating;
         
-        if (newBook.totalPages !== undefined) bookDataToSave.totalPages = newBook.totalPages;
-        if (newBook.currentPage !== undefined) bookDataToSave.currentPage = newBook.currentPage;
+        if (totalPages !== undefined) bookDataToSave.totalPages = totalPages;
+        if (currentPage !== undefined) bookDataToSave.currentPage = currentPage;
         
         if (editingBook) {
-          await updateDoc(doc(db, 'books', editingBook.id), bookDataToSave);
+          const changes = bookChanges(editingBook, bookDataToSave);
+          if (Object.keys(changes).length) await updateDoc(doc(db, 'books', editingBook.id), changes);
         } else {
           await addDoc(collection(db, 'books'), {
             ...bookDataToSave,
@@ -367,35 +391,36 @@ export default function App() {
     }
   };
 
-  const handleAddReflection = async () => {
+  const handleAddReflection = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
     if (!newReflectionContent.trim() || !journalBook || !user) return;
+    const form = event.currentTarget;
+    const page = new FormData(form).get('pageNumber');
     try {
       const payload: Omit<IReflection, 'id'> = {
         content: newReflectionContent,
         timestamp: Date.now()
       };
-      if (newReflectionPage !== undefined) {
-        payload.pageNumber = newReflectionPage;
+      if (page) {
+        const pageNumber = Number(page);
+        if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
+          alert(lang === 'id' ? 'Nomor halaman harus bilangan bulat positif.' : 'Enter a positive whole page number.');
+          return;
+        }
+        payload.pageNumber = pageNumber;
       }
       
-      const docRef = await addDoc(collection(db, `books/${journalBook.id}/reflections`), payload);
-      
-      const newRef = { id: docRef.id, ...payload };
-      
-      setJournalBook(prev => {
-        if (!prev) return prev;
-        return { ...prev, reflections: [...(prev.reflections || []), newRef] };
-      });
-      
+      // The journal listener supplies the saved reflection, including its ID.
+      await addDoc(collection(db, `books/${journalBook.id}/reflections`), payload);
+      form.reset();
       setNewReflectionContent('');
-      setNewReflectionPage(undefined);
     } catch (err: any) {
       console.error('Failed to add reflection', err);
       const errInfo = {
         message: err.message,
         payload: {
           content: newReflectionContent,
-          pageNumber: newReflectionPage,
+          pageNumber: page,
           timestamp: Date.now()
         },
       };
@@ -760,10 +785,10 @@ export default function App() {
                       setNewBook({ 
                         title: book.title, 
                         author: book.author, 
-                        genre: book.genre,
+                        genre: book.genre ?? '',
                         coverUrl: book.coverUrl || '',
                         status: book.status || 'unread',
-                        rating: book.rating || 0,
+                        rating: book.rating ?? 0,
                         totalPages: book.totalPages,
                         currentPage: book.currentPage
                       });
@@ -880,7 +905,7 @@ export default function App() {
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 md:p-20 space-y-12 md:space-y-16 scrollbar-hide">
-                <section className="space-y-6 md:space-y-8">
+                <form key={journalBook.id} onSubmit={handleAddReflection} className="space-y-6 md:space-y-8">
                   <textarea 
                     value={newReflectionContent}
                     onChange={(e) => setNewReflectionContent(e.target.value)}
@@ -896,22 +921,21 @@ export default function App() {
                         <input 
                           type="number"
                           placeholder={lang === 'id' ? "Hal (Opt)" : "Pg (Opt)"}
-                          value={newReflectionPage || ''}
-                          onChange={e => setNewReflectionPage(e.target.value ? Number(e.target.value) : undefined)}
+                          name="pageNumber"
                           min="1"
-                          max={journalBook.totalPages || undefined}
+                          step="1"
                           className="bg-current/5 border border-transparent rounded-lg px-3 py-1.5 focus:outline-none focus:border-current/20 focus:bg-transparent transition-all font-sans text-xs w-24 placeholder:opacity-40"
                         />
                       )}
                     </div>
                     <button 
-                      onClick={handleAddReflection}
+                      type="submit"
                       className="px-12 py-5 bg-accent-sanc text-bg-sanc rounded-full font-bold shadow-xl hover:-translate-y-1 active:scale-95 transition-all text-sm tracking-wide"
                     >
                       {t["journal.save"]}
                     </button>
                   </div>
-                </section>
+                </form>
 
                 <div className="space-y-12">
                   <h4 className="text-[10px] uppercase tracking-[0.4em] opacity-20 font-bold border-b border-current/5 pb-6">{t["journal.history"]}</h4>
@@ -1119,16 +1143,17 @@ export default function App() {
                   >
                     <label className="text-[10px] uppercase font-bold tracking-[0.2em] opacity-30 ml-2">Total Pages / Total Halaman (Opt)</label>
                     <input 
-                      value={newBook.totalPages || ''}
+                      value={newBook.totalPages ?? ''}
                       onChange={e => setNewBook({...newBook, totalPages: e.target.value ? Number(e.target.value) : undefined})}
                       type="number"
                       min="1"
+                      step="1"
                       placeholder="e.g. 300"
                       className="w-full bg-current/5 border border-transparent rounded-2xl px-6 py-4 focus:outline-none focus:border-current/20 focus:bg-transparent transition-all font-sans text-lg placeholder:opacity-10"
                     />
                   </motion.div>
                   
-                  {newBook.status === 'reading' && (
+                  {(newBook.status === 'reading' || newBook.currentPage !== undefined) && (
                     <motion.div 
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
@@ -1137,11 +1162,12 @@ export default function App() {
                     >
                       <label className="text-[10px] uppercase font-bold tracking-[0.2em] opacity-30 ml-2">Current Page / Halaman Saat Ini</label>
                       <input 
-                        value={newBook.currentPage || ''}
+                        value={newBook.currentPage ?? ''}
                         onChange={e => setNewBook({...newBook, currentPage: e.target.value ? Number(e.target.value) : undefined})}
                         type="number"
                         min="0"
-                        max={newBook.totalPages || undefined}
+                        step="1"
+                        max={newBook.totalPages}
                         placeholder="e.g. 45"
                         className="w-full bg-current/5 border border-transparent rounded-2xl px-6 py-4 focus:outline-none focus:border-current/20 focus:bg-transparent transition-all font-sans text-lg placeholder:opacity-10"
                       />
