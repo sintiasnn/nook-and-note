@@ -13,11 +13,11 @@ import {
 
 const projectId = 'demo-nook-note-r1';
 const host = '127.0.0.1';
-const port = 8080;
+const port = Number(process.env.NOOK_TEST_PORT);
 let env: RulesTestEnvironment;
 
 before(async () => {
-  if (process.env.FIRESTORE_EMULATOR_HOST !== `${host}:${port}`) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || process.env.FIRESTORE_EMULATOR_HOST !== `${host}:${port}`) {
     throw new Error('Run npm run test:firestore to start the local Firestore emulator.');
   }
   env = await initializeTestEnvironment({

@@ -19,6 +19,7 @@ Build a lightweight, serene web application to track books and save reflective n
 - [Changelog](#changelog)
 - [Getting Started](#getting-started)
 - [Firestore contract tests](#firestore-contract-tests)
+- [Browser regression tests](#browser-regression-tests)
 - [Journal drafts](#journal-drafts)
 - [License](#license)
 - [Author](#author)
@@ -135,7 +136,7 @@ npm run test:firestore
 ```
 
 The Firebase CLI downloads the emulator on first use, starts Firestore on
-`127.0.0.1:8080` for `demo-nook-note-r1`, and stops it after the tests.
+an available loopback port for `demo-nook-note-r1`, and stops it after the tests.
 No application environment file or Firebase login is needed. The suite clears
 the demo database before each case and uses synthetic records only.
 
@@ -173,6 +174,41 @@ the client. For rollback, revert the client first. Check compatibility with
 saved data before restoring older rules that reject expanded documents.
 
 ---
+
+## Browser regression tests
+
+Use Node.js 22.12+, npm and Java 25+ on PATH. From the repository root:
+
+```bash
+npm ci
+npx playwright install chromium
+npm run test:e2e
+npm run test:e2e:headed
+```
+
+The last command is optional and needs a desktop display. On Linux, install
+browser system libraries with `npx playwright install --with-deps chromium`
+if needed. Initial dependency, browser and emulator downloads need internet.
+No Firebase login, Google account or application environment file is required.
+
+The npm scripts launch a disposable Firestore Emulator for `demo-nook-note-r4`
+with the repository rules. Both emulator suites choose loopback ports at
+runtime. Playwright starts an isolated Vite server only after a local emulator
+probe succeeds. Use the scripts above instead of starting Playwright directly.
+If a port is claimed during startup, rerun the command. For launch errors,
+check `java -version` and repeat the Chromium installation after upgrades.
+
+Each case uses a fresh Chromium context and synthetic reader IDs. The test
+server substitutes a local sign-in adapter with emulator mock user tokens.
+Only the synthetic reader selection survives reload in the tab. OAuth,
+real Auth SDK transitions and external assets are outside this suite.
+Browser requests are restricted to the local app and emulator.
+
+E01–E05 exercise book creation, progress, reflection persistence, draft
+isolation and session changes. E06 disables the Firestore SDK network,
+edits the pending draft and reconnects to the real emulator. No write
+response is mocked. The scripts stop the emulator after success or failure.
+Playwright diagnostics under `test-results/` are ignored by Git.
 
 ## Journal drafts
 

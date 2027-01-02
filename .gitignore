@@ -8,3 +8,10 @@ coverage/
 !.env.example
 firebase-applet-config.json
 firebase-blueprint.json
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.auth/
+/tests/e2e/.auth/
