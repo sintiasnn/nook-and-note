@@ -1,17 +1,15 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Book, PenTool, Moon, Sun, Coffee, BookOpen, Plus, Trash2, X, Quote, Edit3, Heart, ArrowRight, LogOut, Share2, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { JournalDrafts, type ReflectionWrite } from './lib/journalDrafts';
 import { auth, db } from './lib/firebase';
 import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { collection, query, where, onSnapshot, addDoc, updateDoc, doc, deleteDoc, deleteField, orderBy, type UpdateData } from 'firebase/firestore';
 
 type Theme = 'light' | 'dark' | 'sepia';
 
-interface IReflection {
+interface IReflection extends ReflectionWrite {
   id: string;
-  content: string;
-  pageNumber?: number;
-  timestamp: number;
 }
 
 interface IBook {
@@ -77,6 +75,24 @@ const translations = {
     "journal.placeholder": "Goreskan pemikiran yang bersemi di benakmu...",
     "journal.time": "Waktu Keheningan:",
     "journal.save": "Abadikan Refleksi",
+    "journal.saving": "Menyimpan…",
+    "journal.pending": "Menunggu konfirmasi. Draf hanya tersedia selama sesi ini.",
+    "journal.saved": "Refleksi tersimpan.",
+    "journal.failed": "Belum tersimpan. Draf tetap tersedia. Coba lagi.",
+    "journal.retry": "Coba lagi",
+    "journal.previousFailed": "Versi yang dikirim gagal disimpan. Hanya draf saat ini yang tersedia dan belum disimpan.",
+    "journal.saveCurrent": "Simpan draf saat ini",
+    "journal.previousSaved": "Versi yang dikirim sudah tersimpan. Menyimpan lagi akan membuat refleksi baru, meski isinya sama.",
+    "journal.saveNew": "Simpan sebagai refleksi baru",
+    "journal.invalidPage": "Gunakan nomor halaman bulat mulai dari 1.",
+    "journal.loadError": "Refleksi belum bisa dimuat. Buka kembali jurnal untuk mencoba lagi.",
+    "error.delete": "Tidak dapat menghapus. Coba lagi.",
+    "error.share": "Tidak dapat membagikan. Coba lagi.",
+    "error.books": "Buku belum bisa dimuat. Muat ulang untuk mencoba lagi.",
+    "error.bookSave": "Buku belum tersimpan. Coba lagi.",
+    "error.login": "Tidak dapat masuk. Coba lagi.",
+    "journal.close": "Tutup jurnal",
+    "journal.page": "Halaman (opsional)",
     "journal.history": "Goresan Terdahulu",
     "journal.empty": "Halaman ini masih menunggu gema pikiranmu.",
     "modal.add.title": "Ritual Volume Baru",
@@ -143,6 +159,24 @@ const translations = {
     "journal.placeholder": "Write down the thoughts blooming in your mind...",
     "journal.time": "Time of Silence:",
     "journal.save": "Capture Reflection",
+    "journal.saving": "Saving…",
+    "journal.pending": "Waiting for confirmation. Drafts only last for this session.",
+    "journal.saved": "Reflection saved.",
+    "journal.failed": "Save failed. Your draft is still here. Try again.",
+    "journal.retry": "Retry",
+    "journal.previousFailed": "The submitted version failed to save. Only the current draft remains, and it is unsaved.",
+    "journal.saveCurrent": "Save current draft",
+    "journal.previousSaved": "The submitted version was saved. Saving again creates a new reflection, even if the text is identical.",
+    "journal.saveNew": "Save as new reflection",
+    "journal.invalidPage": "Enter a whole page number starting at 1.",
+    "journal.loadError": "Could not load reflections. Reopen the journal to retry.",
+    "error.delete": "Could not delete. Try again.",
+    "error.share": "Could not share. Try again.",
+    "error.books": "Could not load books. Reload to try again.",
+    "error.bookSave": "Could not save book. Try again.",
+    "error.login": "Could not sign in. Try again.",
+    "journal.close": "Close journal",
+    "journal.page": "Page (optional)",
     "journal.history": "Past Strokes",
     "journal.empty": "This page is still waiting for the echo of your thoughts.",
     "modal.add.title": "New Volume Ritual",
@@ -185,10 +219,34 @@ const translations = {
 type Language = 'id' | 'en';
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [loadingAuth, setLoadingAuth] = useState(true);
+  const [session, setSession] = useState<{ user: User | null; id: number }>();
   const [theme, setTheme] = useState<Theme>('sepia');
   const [lang, setLang] = useState<Language>('id');
+
+  useEffect(() => onAuthStateChanged(auth, user => {
+    setSession(previous => previous && previous.user?.uid === user?.uid
+      ? previous
+      : { user, id: (previous?.id ?? 0) + 1 });
+  }), []);
+
+  if (!session) {
+    return <div className={`min-h-screen flex items-center justify-center theme-${theme}`}>{translations[lang]['login.loading']}</div>;
+  }
+  // Remount all private state together, even when the same account signs in again.
+  return (
+    <React.Fragment key={session.id}>
+      <Library user={session.user} theme={theme} setTheme={setTheme} lang={lang} setLang={setLang} />
+    </React.Fragment>
+  );
+}
+
+function Library({ user, theme, setTheme, lang, setLang }: {
+  user: User | null;
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
+  lang: Language;
+  setLang: (language: Language) => void;
+}) {
   const t = translations[lang];
   const [books, setBooks] = useState<IBook[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -198,7 +256,23 @@ export default function App() {
   const [newBook, setNewBook] = useState<{title: string; author: string; genre: string; coverUrl: string; status: 'unread'|'reading'|'finished'; rating: number; totalPages?: number; currentPage?: number}>({ 
     title: '', author: '', genre: '', coverUrl: '', status: 'unread', rating: 0, totalPages: undefined, currentPage: undefined
   });
-  const [newReflectionContent, setNewReflectionContent] = useState('');
+  const [drafts] = useState(() => new JournalDrafts());
+  const deletingBooks = useRef(new Set<string>());
+  const journalId = journalBook?.id;
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(journalId ?? ''));
+  const saving = draft.status === 'saving';
+  const saveLabel = {
+    idle: t['journal.save'],
+    invalidPage: t['journal.save'],
+    saving: t['journal.saving'],
+    saved: t['journal.save'],
+    failed: t['journal.retry'],
+    previousFailed: t['journal.saveCurrent'],
+    previousSaved: t['journal.saveNew'],
+  }[draft.status];
+  const [historyError, setHistoryError] = useState(false);
+  const [booksError, setBooksError] = useState(false);
+  useEffect(() => () => drafts.clear(), [drafts]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   
   const showToast = (msg: string) => {
@@ -226,9 +300,8 @@ export default function App() {
     try {
       const provider = new GoogleAuthProvider();
       await signInWithPopup(auth, provider);
-    } catch (err: any) {
-      console.error('Login failed', err);
-      alert('Login error: ' + err.message);
+    } catch {
+      alert(t['error.login']);
     }
   };
 
@@ -249,14 +322,6 @@ export default function App() {
   }, [books, filterStatus]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-      setLoadingAuth(false);
-    });
-    return () => unsub();
-  }, []);
-
-  useEffect(() => {
     document.body.className = `theme-${theme}`;
 
     const colors: Record<Theme, string> = {
@@ -272,52 +337,57 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (!user) {
-      setBooks([]);
-      return;
-    }
-    
-    // Listen to books
+    if (!user) return;
+    let active = true;
     const q = query(collection(db, 'books'), where('userId', '==', user.uid));
-    const unsubscribe = onSnapshot(q, async (snapshot) => {
-      const booksData: IBook[] = [];
-      for (const docSnap of snapshot.docs) {
-        const bookData = { id: docSnap.id, ...docSnap.data() } as IBook;
-        booksData.push(bookData);
-      }
-      
-      // Sort in memory by addedAt to keep simple indices
+    const unsubscribe = onSnapshot(q, snapshot => {
+      if (!active) return;
+      const booksData = snapshot.docs.map(item => ({ ...item.data(), id: item.id } as IBook));
       booksData.sort((a, b) => b.addedAt - a.addedAt);
       setBooks(booksData);
-      
-      // Update journalBook if it's currently open (update its core details)
-      if (journalBook) {
-        const updatedJournal = booksData.find(b => b.id === journalBook.id);
-        if (updatedJournal) {
-          setJournalBook(prev => prev ? { ...updatedJournal, reflections: prev.reflections } : updatedJournal);
+
+      for (const change of snapshot.docChanges()) {
+        // Local deletes are optimistic. Only discard their drafts after deleteDoc resolves.
+        if (change.type === 'removed' && !deletingBooks.current.has(change.doc.id)) {
+          drafts.remove(change.doc.id);
         }
       }
-    }, (error) => {
-      console.error('Firestore Error: ', error);
+      setJournalBook(previous => {
+        if (!previous) return null;
+        const updated = booksData.find(book => book.id === previous.id);
+        return updated ? { ...updated, reflections: previous.reflections } : null;
+      });
+    }, () => {
+      if (active) setBooksError(true);
     });
-
-    return () => unsubscribe();
-  }, [user]); // We keep this simple for now, though journalBook changes shouldn't re-trigger snapshot listening.
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [user, drafts]);
 
   useEffect(() => {
-    if (!journalBook || !journalBook.id) return;
-    
-    const unsubsReflections = onSnapshot(
-      query(collection(db, `books/${journalBook.id}/reflections`), orderBy('timestamp', 'asc')),
-      (snapshot) => {
-        const refs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as IReflection[];
-        setJournalBook(prev => prev ? { ...prev, reflections: refs } : prev);
+    setHistoryError(false);
+    if (!journalId || !user) return;
+    let active = true;
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'books', journalId, 'reflections'), orderBy('timestamp', 'asc')),
+      { includeMetadataChanges: true },
+      snapshot => {
+        if (!active) return;
+        // Firestore emits local writes before acknowledgement. Show confirmed entries only.
+        const reflections = snapshot.docs
+          .filter(item => !item.metadata.hasPendingWrites)
+          .map(item => ({ ...item.data(), id: item.id } as IReflection));
+        setJournalBook(previous => previous?.id === journalId ? { ...previous, reflections } : previous);
       },
-      (error) => console.error('Firestore Error (Reflections): ', error)
+      () => { if (active) setHistoryError(true); }
     );
-    
-    return () => unsubsReflections();
-  }, [journalBook?.id]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [journalId, user]);
 
   const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,19 +429,8 @@ export default function App() {
         setNewBook({ title: '', author: '', genre: '', coverUrl: '', status: 'unread', rating: 0, totalPages: undefined, currentPage: undefined });
         setShowAddBook(false);
         setEditingBook(null);
-      } catch (err: any) {
-        console.error('Failed to save book', err);
-        // Detailed error for rules
-        const errInfo = {
-          message: err.message,
-          payload: {
-            title: newBook.title,
-            status: newBook.status,
-            userId: user.uid,
-            addedAt: Date.now(),
-          },
-        };
-        alert('Gagal menyimapan buku: ' + JSON.stringify(errInfo, null, 2));
+      } catch {
+        showToast(t['error.bookSave']);
       }
     };
 
@@ -391,41 +450,12 @@ export default function App() {
     }
   };
 
-  const handleAddReflection = async (event: React.FormEvent<HTMLFormElement>) => {
+  const handleAddReflection = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!newReflectionContent.trim() || !journalBook || !user) return;
-    const form = event.currentTarget;
-    const page = new FormData(form).get('pageNumber');
-    try {
-      const payload: Omit<IReflection, 'id'> = {
-        content: newReflectionContent,
-        timestamp: Date.now()
-      };
-      if (page) {
-        const pageNumber = Number(page);
-        if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
-          alert(lang === 'id' ? 'Nomor halaman harus bilangan bulat positif.' : 'Enter a positive whole page number.');
-          return;
-        }
-        payload.pageNumber = pageNumber;
-      }
-      
-      // The journal listener supplies the saved reflection, including its ID.
-      await addDoc(collection(db, `books/${journalBook.id}/reflections`), payload);
-      form.reset();
-      setNewReflectionContent('');
-    } catch (err: any) {
-      console.error('Failed to add reflection', err);
-      const errInfo = {
-        message: err.message,
-        payload: {
-          content: newReflectionContent,
-          pageNumber: page,
-          timestamp: Date.now()
-        },
-      };
-      alert('Gagal menyimapan kutipan: ' + JSON.stringify(errInfo, null, 2));
-    }
+    if (!journalId || !user || auth.currentUser?.uid !== user.uid) return;
+    void drafts.save(journalId, (id, payload) =>
+      addDoc(collection(db, 'books', id, 'reflections'), payload)
+    );
   };
 
   const handleDeleteReflection = async (refId: string) => {
@@ -441,36 +471,25 @@ export default function App() {
         setConfirmModal(null);
         try {
           await deleteDoc(doc(db, `books/${journalBook.id}/reflections`, refId));
-          
-          setJournalBook(prev => {
-            if (!prev) return prev;
-            return { ...prev, reflections: (prev.reflections || []).filter(r => r.id !== refId) };
-          });
-          
-        } catch (err: any) {
-          console.error('Failed to delete reflection', err);
-          // Detailed error for rules
-          const errInfo = {
-            message: err.message,
-            path: `books/${journalBook.id}/reflections/${refId}`
-          };
-          alert('Gagal menghapus kutipan: ' + JSON.stringify(errInfo, null, 2));
+        } catch {
+          showToast(t['error.delete']);
         }
       }
     });
   };
 
-  const handleShareReflection = (ref: IReflection) => {
+  const handleShareReflection = async (ref: IReflection) => {
     if (!journalBook) return;
-    const textToShare = `"${ref.content}"\n\n— thoughts on ${journalBook.title} by ${journalBook.author}${ref.pageNumber ? ` (${lang === 'id' ? 'hal.' : 'pg.'} ${ref.pageNumber})` : ''}`;
-    if (navigator.share) {
-      navigator.share({
-        title: journalBook.title,
-        text: textToShare,
-      }).catch(err => console.log('Error sharing', err));
-    } else {
-      navigator.clipboard.writeText(textToShare);
-      showToast(t["toast.shared"]);
+    const text = `"${ref.content}"\n\n— thoughts on ${journalBook.title} by ${journalBook.author}${ref.pageNumber ? ` (${lang === 'id' ? 'hal.' : 'pg.'} ${ref.pageNumber})` : ''}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: journalBook.title, text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        showToast(t["toast.shared"]);
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) showToast(t['error.share']);
     }
   };
 
@@ -483,16 +502,14 @@ export default function App() {
       cancelText: t["confirm.cancel"],
       onConfirm: async () => {
         setConfirmModal(null);
+        deletingBooks.current.add(id);
         try {
           await deleteDoc(doc(db, 'books', id));
-        } catch (err: any) {
-          console.error('Failed to delete book', err);
-          // Detailed error for rules
-          const errInfo = {
-            message: err.message,
-            path: `books/${id}`
-          };
-          alert('Gagal menghapus buku: ' + JSON.stringify(errInfo, null, 2));
+          drafts.remove(id);
+        } catch {
+          showToast(t['error.delete']);
+        } finally {
+          deletingBooks.current.delete(id);
         }
       }
     });
@@ -503,10 +520,6 @@ export default function App() {
     { id: 'sepia', icon: Coffee, label: 'Kertas Tua', textKey: 'theme.sepia' },
     { id: 'dark', icon: Moon, label: 'Malam Indigo', textKey: 'theme.dark' },
   ];
-
-  if (loadingAuth) {
-    return <div className={`min-h-screen flex items-center justify-center p-6 theme-${theme}`}><p className="italic font-serif opacity-50">{t["login.loading"]}</p></div>;
-  }
 
   if (!user) {
     return (
@@ -717,6 +730,7 @@ export default function App() {
           </div>
         )}
 
+        {booksError && <p role="alert">{t['error.books']}</p>}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-12 max-w-7xl mx-auto">
           {filteredBooksList.map((book, idx) => (
             <motion.div
@@ -824,7 +838,8 @@ export default function App() {
       {/* Journaling Overlay */}
       <AnimatePresence>
         {journalBook && (
-          <motion.div 
+          <motion.div
+            key={journalBook.id}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -897,6 +912,7 @@ export default function App() {
                   </div>
                 </div>
                 <button 
+                  aria-label={t['journal.close']}
                   onClick={() => setJournalBook(null)}
                   className="absolute right-6 top-6 p-3 md:p-4 hover:bg-current/10 bg-current/5 rounded-full transition-all group shrink-0"
                 >
@@ -907,8 +923,8 @@ export default function App() {
               <div className="flex-1 overflow-y-auto p-6 md:p-20 space-y-12 md:space-y-16 scrollbar-hide">
                 <form key={journalBook.id} onSubmit={handleAddReflection} className="space-y-6 md:space-y-8">
                   <textarea 
-                    value={newReflectionContent}
-                    onChange={(e) => setNewReflectionContent(e.target.value)}
+                    value={draft.content}
+                    onChange={e => drafts.edit(journalBook.id, { content: e.target.value })}
                     placeholder={t["journal.placeholder"]}
                     className="w-full h-32 md:h-48 bg-transparent border-none outline-none resize-none font-serif text-2xl md:text-4xl leading-relaxed placeholder:opacity-5 placeholder:italic focus:placeholder:opacity-0 transition-all"
                   />
@@ -917,11 +933,14 @@ export default function App() {
                       <span className="text-[10px] uppercase tracking-[0.3em] opacity-20 font-bold">
                         {t["journal.time"]} {new Date().toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', { day: 'numeric', month: 'short' })}
                       </span>
-                      {journalBook.status === 'reading' && (
-                        <input 
+                      {(journalBook.status === 'reading' || draft.page !== '') && (
+                        <input
                           type="number"
                           placeholder={lang === 'id' ? "Hal (Opt)" : "Pg (Opt)"}
                           name="pageNumber"
+                          aria-label={t['journal.page']}
+                          value={draft.page}
+                          onChange={e => drafts.edit(journalBook.id, { page: e.target.value })}
                           min="1"
                           step="1"
                           className="bg-current/5 border border-transparent rounded-lg px-3 py-1.5 focus:outline-none focus:border-current/20 focus:bg-transparent transition-all font-sans text-xs w-24 placeholder:opacity-40"
@@ -930,11 +949,20 @@ export default function App() {
                     </div>
                     <button 
                       type="submit"
-                      className="px-12 py-5 bg-accent-sanc text-bg-sanc rounded-full font-bold shadow-xl hover:-translate-y-1 active:scale-95 transition-all text-sm tracking-wide"
+                      disabled={saving || !draft.content.trim()}
+                      className="disabled:opacity-50 disabled:cursor-not-allowed px-12 py-5 bg-accent-sanc text-bg-sanc rounded-full font-bold shadow-xl hover:-translate-y-1 active:scale-95 transition-all text-sm tracking-wide"
                     >
-                      {t["journal.save"]}
+                      {saveLabel}
                     </button>
                   </div>
+                  <p role="status" className="text-sm font-serif italic empty:hidden">
+                    {saving && t['journal.pending']}
+                    {draft.status === 'saved' && t['journal.saved']}
+                    {draft.status === 'failed' && t['journal.failed']}
+                    {draft.status === 'previousFailed' && t['journal.previousFailed']}
+                    {draft.status === 'previousSaved' && t['journal.previousSaved']}
+                    {draft.status === 'invalidPage' && t['journal.invalidPage']}
+                  </p>
                 </form>
 
                 <div className="space-y-12">
@@ -981,7 +1009,8 @@ export default function App() {
                       </motion.div>
                     ))}
                     
-                    {(!journalBook.reflections || journalBook.reflections.length === 0) && (
+                    {historyError && <p role="alert">{t['journal.loadError']}</p>}
+                    {!historyError && journalBook.reflections?.length === 0 && (
                       <div className="text-center py-20 opacity-10 italic font-serif text-2xl">
                         {t["journal.empty"]}
                       </div>
@@ -1253,7 +1282,7 @@ export default function App() {
             exit={{ opacity: 0, y: 20, scale: 0.9 }}
             className={`fixed bottom-10 left-1/2 -translate-x-1/2 z-[400] flex items-center gap-3 px-6 py-3 rounded-full shadow-2xl bg-text-sanc text-bg-sanc font-medium text-sm`}
           >
-            <Check className="w-4 h-4" />
+            {toastMessage === t['toast.shared'] && <Check className="w-4 h-4" />}
             <span>{toastMessage}</span>
           </motion.div>
         )}

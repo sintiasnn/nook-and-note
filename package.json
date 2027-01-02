@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "test:journal": "node --import tsx --test tests/journal-drafts.test.ts",
     "test:firestore": "firebase emulators:exec --config firebase.test.json --only firestore --project demo-nook-note-r1 \"node --import tsx --test tests/firestore/reading-progress.test.ts\"",
     "dev": "vite",
     "build": "vite build",

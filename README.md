@@ -19,6 +19,7 @@ Build a lightweight, serene web application to track books and save reflective n
 - [Changelog](#changelog)
 - [Getting Started](#getting-started)
 - [Firestore contract tests](#firestore-contract-tests)
+- [Journal drafts](#journal-drafts)
 - [License](#license)
 - [Author](#author)
 
@@ -172,6 +173,31 @@ the client. For rollback, revert the client first. Check compatibility with
 saved data before restoring older rules that reject expanded documents.
 
 ---
+
+## Journal drafts
+
+Run `npm run test:journal` for synthetic Node.js tests of draft state and
+delayed writes. These tests use controlled promises. They do not start
+Firebase or exercise the browser UI.
+
+Text and page number stay in memory per book while you switch journals.
+Deleting a book clears its draft. Signing out, switching accounts, reloading
+or closing the tab discards session drafts. Wait for confirmation before
+leaving. An offline write can remain pending until reconnection, and ending
+the session does not reliably cancel a write already sent to Firestore.
+
+While a save is pending, you can edit the draft and use other journals.
+History comes from the Firestore listener and excludes pending local writes.
+
+- Without edits, confirmation clears the form. After a failure, **Retry**
+  submits the same text and page with a fresh timestamp.
+- Editing either field creates a new draft, even if you undo the edit.
+  A late response never clears this draft. If the earlier submission failed,
+  **Save current draft** sends the visible fields. No separate copy of the
+  failed version is retained for recovery.
+- If the earlier submission succeeded, **Save as new reflection** creates a
+  separate entry, even for identical text and page. Nothing is resubmitted
+  automatically. Further edits return the form to its normal save action.
 
 ## License
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
