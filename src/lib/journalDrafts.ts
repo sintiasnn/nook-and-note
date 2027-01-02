@@ -8,7 +8,7 @@ type Draft = {
   content: string;
   page: string;
   request?: symbol;
-  status: 'idle' | 'saving' | 'saved' | 'failed' | 'invalidPage';
+  status: 'idle' | 'saving' | 'saved' | 'failed' | 'invalidPage' | 'previousFailed' | 'previousSaved';
 };
 
 const empty: Draft = { content: '', page: '', status: 'idle' };
@@ -75,10 +75,13 @@ export class JournalDrafts {
 
     const latest = this.entries.get(bookId);
     if (!latest || latest.request !== submitted.request) return;
-    if (saved && latest === submitted) {
+    // Even an edit followed by a revert creates a new draft. Never clear it by value.
+    if (latest !== submitted) {
+      this.set(bookId, { ...latest, request: undefined, status: saved ? 'previousSaved' : 'previousFailed' });
+    } else if (saved) {
       this.set(bookId, { ...empty, status: 'saved' });
     } else {
-      this.set(bookId, { ...latest, request: undefined, status: saved ? 'idle' : 'failed' });
+      this.set(bookId, { ...latest, request: undefined, status: 'failed' });
     }
   }
 }

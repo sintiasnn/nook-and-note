@@ -187,9 +187,17 @@ leaving. An offline write can remain pending until reconnection, and ending
 the session does not reliably cancel a write already sent to Firestore.
 
 While a save is pending, you can edit the draft and use other journals.
-Only the submitted version clears on success. On failure, review the latest
-text and page before retrying. History comes from the Firestore listener
-and excludes entries with pending local writes.
+History comes from the Firestore listener and excludes pending local writes.
+
+- Without edits, confirmation clears the form. After a failure, **Retry**
+  submits the same text and page with a fresh timestamp.
+- Editing either field creates a new draft, even if you undo the edit.
+  A late response never clears this draft. If the earlier submission failed,
+  **Save current draft** sends the visible fields. No separate copy of the
+  failed version is retained for recovery.
+- If the earlier submission succeeded, **Save as new reflection** creates a
+  separate entry, even for identical text and page. Nothing is resubmitted
+  automatically. Further edits return the form to its normal save action.
 
 ## License
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

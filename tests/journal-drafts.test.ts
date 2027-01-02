@@ -54,7 +54,11 @@ test('J08, J14: rejection keeps both fields, omits diagnostics and permits retry
   drafts.edit('a', first);
   await drafts.save('a', async () => { throw Error('synthetic private diagnostic'); });
   assert.deepEqual(drafts.get('a'), { ...first, status: 'failed', request: undefined });
-  await drafts.save('a', async () => {});
+  const retries: ReflectionWrite[] = [];
+  await drafts.save('a', async (_, data) => { retries.push(data); });
+  assert.deepEqual(retries.map(({ timestamp, ...fields }) => fields), [
+    { content: first.content, pageNumber: 12 },
+  ]);
   assert.equal(drafts.get('a').status, 'saved');
 });
 
@@ -83,10 +87,79 @@ for (const outcome of ['resolve', 'reject']) {
     await save;
     assert.equal(drafts.get('a').content, 'Updated');
     assert.equal(drafts.get('a').page, '13');
-    assert.equal(drafts.get('a').status, outcome === 'resolve' ? 'idle' : 'failed');
+    assert.equal(drafts.get('a').status, outcome === 'resolve' ? 'previousSaved' : 'previousFailed');
     assert.equal(drafts.get('b').content, 'Independent');
   });
 }
+
+function startSubmission() {
+  const drafts = new JournalDrafts();
+  drafts.edit('a', { content: 'Original', page: '12' });
+  const pending = deferred();
+  const writes: Omit<ReflectionWrite, 'timestamp'>[] = [];
+  const submit = () => drafts.save('a', async (_, { timestamp, ...fields }) => {
+    writes.push(fields);
+    if (writes.length === 1) await pending.promise;
+  });
+  const initial = submit();
+  return { drafts, pending, writes, submit, initial };
+}
+
+const original = { content: 'Original', pageNumber: 12 };
+
+for (const { field, edit, expected } of [
+  { field: 'content', edit: { content: 'Next' }, expected: { content: 'Next', pageNumber: 12 } },
+  { field: 'page', edit: { page: '19' }, expected: { content: 'Original', pageNumber: 19 } },
+]) {
+  test('failure after changing ' + field + ' applies to the previous submission only', async () => {
+    const { drafts, pending, writes, submit, initial } = startSubmission();
+    drafts.edit('a', edit);
+    pending.reject(Error('synthetic failure'));
+    await initial;
+    assert.equal(drafts.get('a').status, 'previousFailed');
+    assert.deepEqual(writes, [original]);
+    await submit();
+    assert.deepEqual(writes, [original, expected]);
+    assert.equal(drafts.get('a').status, 'saved');
+  });
+}
+
+test('editing after a failure replaces retry with a new save using the visible fields', async () => {
+  const { drafts, pending, writes, submit, initial } = startSubmission();
+  pending.reject(Error('synthetic failure'));
+  await initial;
+  assert.equal(drafts.get('a').status, 'failed');
+  drafts.edit('a', { content: 'Revised', page: '' });
+  assert.equal(drafts.get('a').status, 'idle');
+  await submit();
+  assert.deepEqual(writes, [original, { content: 'Revised' }]);
+});
+
+test('edit and revert preserves the new draft and requires an explicit second submission', async () => {
+  const { drafts, pending, writes, submit, initial } = startSubmission();
+  drafts.edit('a', { content: 'Changed' });
+  drafts.edit('a', { content: 'Original' });
+  pending.resolve();
+  await initial;
+  assert.equal(drafts.get('a').status, 'previousSaved');
+  assert.equal(drafts.get('a').content, 'Original');
+  assert.equal(drafts.get('a').page, '12');
+  assert.deepEqual(writes, [original]);
+  await submit();
+  assert.deepEqual(writes, [original, original]);
+  assert.equal(drafts.get('a').status, 'saved');
+});
+
+test('delayed success keeps both changed fields for the next submission', async () => {
+  const { drafts, pending, writes, submit, initial } = startSubmission();
+  drafts.edit('a', { content: 'Next', page: '33' });
+  pending.resolve();
+  await initial;
+  assert.equal(drafts.get('a').status, 'previousSaved');
+  assert.deepEqual(writes, [original]);
+  await submit();
+  assert.deepEqual(writes, [original, { content: 'Next', pageNumber: 33 }]);
+});
 
 test('J12: optional page is omitted or sent as a positive integer', async () => {
   const drafts = new JournalDrafts();

@@ -80,6 +80,10 @@ const translations = {
     "journal.saved": "Refleksi tersimpan.",
     "journal.failed": "Belum tersimpan. Draf tetap tersedia. Coba lagi.",
     "journal.retry": "Coba lagi",
+    "journal.previousFailed": "Versi yang dikirim gagal disimpan. Hanya draf saat ini yang tersedia dan belum disimpan.",
+    "journal.saveCurrent": "Simpan draf saat ini",
+    "journal.previousSaved": "Versi yang dikirim sudah tersimpan. Menyimpan lagi akan membuat refleksi baru, meski isinya sama.",
+    "journal.saveNew": "Simpan sebagai refleksi baru",
     "journal.invalidPage": "Gunakan nomor halaman bulat mulai dari 1.",
     "journal.loadError": "Refleksi belum bisa dimuat. Buka kembali jurnal untuk mencoba lagi.",
     "error.delete": "Tidak dapat menghapus. Coba lagi.",
@@ -160,6 +164,10 @@ const translations = {
     "journal.saved": "Reflection saved.",
     "journal.failed": "Save failed. Your draft is still here. Try again.",
     "journal.retry": "Retry",
+    "journal.previousFailed": "The submitted version failed to save. Only the current draft remains, and it is unsaved.",
+    "journal.saveCurrent": "Save current draft",
+    "journal.previousSaved": "The submitted version was saved. Saving again creates a new reflection, even if the text is identical.",
+    "journal.saveNew": "Save as new reflection",
     "journal.invalidPage": "Enter a whole page number starting at 1.",
     "journal.loadError": "Could not load reflections. Reopen the journal to retry.",
     "error.delete": "Could not delete. Try again.",
@@ -253,6 +261,15 @@ function Library({ user, theme, setTheme, lang, setLang }: {
   const journalId = journalBook?.id;
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(journalId ?? ''));
   const saving = draft.status === 'saving';
+  const saveLabel = {
+    idle: t['journal.save'],
+    invalidPage: t['journal.save'],
+    saving: t['journal.saving'],
+    saved: t['journal.save'],
+    failed: t['journal.retry'],
+    previousFailed: t['journal.saveCurrent'],
+    previousSaved: t['journal.saveNew'],
+  }[draft.status];
   const [historyError, setHistoryError] = useState(false);
   const [booksError, setBooksError] = useState(false);
   useEffect(() => () => drafts.clear(), [drafts]);
@@ -935,13 +952,15 @@ function Library({ user, theme, setTheme, lang, setLang }: {
                       disabled={saving || !draft.content.trim()}
                       className="disabled:opacity-50 disabled:cursor-not-allowed px-12 py-5 bg-accent-sanc text-bg-sanc rounded-full font-bold shadow-xl hover:-translate-y-1 active:scale-95 transition-all text-sm tracking-wide"
                     >
-                      {saving ? t['journal.saving'] : draft.status === 'failed' ? t['journal.retry'] : t['journal.save']}
+                      {saveLabel}
                     </button>
                   </div>
                   <p role="status" className="text-sm font-serif italic empty:hidden">
                     {saving && t['journal.pending']}
                     {draft.status === 'saved' && t['journal.saved']}
                     {draft.status === 'failed' && t['journal.failed']}
+                    {draft.status === 'previousFailed' && t['journal.previousFailed']}
+                    {draft.status === 'previousSaved' && t['journal.previousSaved']}
                     {draft.status === 'invalidPage' && t['journal.invalidPage']}
                   </p>
                 </form>
